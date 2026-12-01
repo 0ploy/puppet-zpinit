@@ -409,6 +409,12 @@ define zpinit::service (
         File[$conf] -> Service[$service_name]
       }
     }
+    if $zpinit::upgrade_in_place {
+      # zpinit refuses an in-place upgrade while a service file on disk is not
+      # the running config, so the upgrade waits for this service's reload.
+      # (Without a Service the same order follows from zpinit::reload.)
+      [File[$conf], Service[$service_name]] -> Exec['zpinit-upgrade']
+    }
   } else {
     # No Puppet Service is declared here, but a written/changed/removed TOML
     # still has to be loaded into zpinit's running set -- zpinit does not watch

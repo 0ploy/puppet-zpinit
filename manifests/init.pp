@@ -56,6 +56,21 @@
 #   costs one redirect HEAD per run (not the rate-limited API). Leave `undef`
 #   (default) to leave the binaries baked into the image untouched. See
 #   `zpinit::install`.
+# @param upgrade
+#   When true (the default) and Puppet installs the binaries (`version` set,
+#   `manage_package` true), a new `zpinit` binary is also put into service:
+#   the zpinit running as PID 1 is switched to it in place with `zpctl
+#   upgrade`, without restarting the container or any service. Needs zpinit
+#   >= 0.11.0 both running and as the target; below that, and with `false`,
+#   the new binary takes effect when the container next starts.
+# @param checksums_sha256
+#   SHA-256 of the `checksums.txt` of the release named by `version`. When
+#   set, a download is only accepted if the `checksums.txt` it comes with has
+#   exactly this hash. Without it the binary is still checked against
+#   `checksums.txt`, but that file is fetched from the same place as the
+#   binary, which catches a broken download and not a tampered release or
+#   mirror. One value covers both binaries and both architectures. It has to
+#   be changed together with `version` and cannot be combined with `'latest'`.
 # @param bin_dir
 #   Directory the binaries are installed into when `version` is set.
 # @param download_base_url
@@ -106,14 +121,29 @@ class zpinit (
   Hash[String[1], Hash]          $services          = {},
   Boolean                        $manage_package    = true,
   Optional[String[1]]            $version           = undef,
+  Boolean                        $upgrade           = true,
+  Optional[Pattern[/\A[0-9a-f]{64}\z/]] $checksums_sha256 = undef,
   Stdlib::Absolutepath           $bin_dir           = '/usr/local/bin',
   String[1]                      $download_base_url = 'https://github.com/0ploy/zpinit/releases/download',
 ) {
+  # `zpctl upgrade` arrived in zpinit 0.11.0 and needs it on both sides: the
+  # running daemon has to know the verb, and the new binary has to pass its
+  # pre-flight check, which an older one cannot. Anything else keeps the old
+  # behavior (new binary on disk, in effect after the next container start)
+  # instead of failing every run on an upgrade that can never succeed.
+  # zpinit::service reads this to order its Service before the upgrade.
+  $upgrade_in_place = ($upgrade and $manage_package and $version =~ NotUndef
+    and $facts['zpinit_version'] =~ String
+    and versioncmp($facts['zpinit_version'], '0.11.0') >= 0
+    and ($version == 'latest' or versioncmp(regsubst(String($version), '^v', ''), '0.11.0') >= 0))
+
   if $manage_package and $version {
     class { 'zpinit::install':
       version           => $version,
       bin_dir           => $bin_dir,
       download_base_url => $download_base_url,
+      upgrade           => $upgrade_in_place,
+      checksums_sha256  => $checksums_sha256,
     }
   }
 
