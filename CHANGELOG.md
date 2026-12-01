@@ -1,3 +1,11 @@
+## v0.7.0
+
+### Features
+
+- **Per-service log files, rotation and supervisord log paths (zpinit >= 0.10.0).** The new `zpinit::log` hash is written as the `[log]` table of `zpinit.toml`: `dir` gives every service `<dir>/<name>.log` and `<dir>/<name>.err.log` instead of the container's stdout/stderr, and `max_size`, `max_age`, `backups` and `compress` set the rotation defaults. `zpinit::globals` carries any other top-level `zpinit.toml` key; setting either makes Puppet own that file. `zpinit::log_link_stdout` / `zpinit::log_link_stderr` create symlinks from a previous supervisor's paths (e.g. `/var/log/supervisor/program_%s.log`) to those default files, so scripts and log shippers that read the old paths keep working.
+- **Log settings are taken over from `supervisord::programs` data.** `stdout_logfile_maxbytes` / `stdout_logfile_backups` (and the stderr variants) now map to `[log].max_size` / `[log].backups` instead of being ignored, `redirect_stderr` uses zpinit's `stderr = "stdout"`, and a relative `stdout_logfile` is resolved against `zpinit::supervisord_log_path` the way supervisord did. With `zpinit::supervisord_programs_key` set, a `zpinit::service` declared without any log parameter reads them from the hiera entry of the same name, for setups where the layer that turns `supervisord::program` into `zpinit::service` does not pass them on.
+- **New `zpinit_version` fact and a version guard.** The fact reports the zpinit running as PID 1 (not the binary on disk). All of the above is held back with a warning below 0.10.0, because an older daemon rejects the new keys and a rejected `zpinit.toml` fails every reload and the next container start. Rolling these settings out restarts each service that gets a new log destination, once.
+
 ## v0.5.0
 
 ### Features
