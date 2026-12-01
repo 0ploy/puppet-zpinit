@@ -1,3 +1,9 @@
+## v0.9.0
+
+### Features
+
+- **Tab completion for `zpctl` (zpctl >= 0.12.0).** With `include zpinit`, interactive bash shells on the node complete `zpctl` commands, their options and the names of the running services. The module keeps the script that `zpctl completion bash` prints in `/etc/zpctl-completion.bash` and loads it with one line in the system-wide bashrc (`/etc/bash.bashrc`, `/etc/bashrc` on the RedHat family; on Alpine the script goes to `/etc/bash/`), so it also works in a `docker exec -it ... bash`, which is not a login shell. The script is taken from the installed `zpctl` and written again when a new `zpctl` prints a different one. A node whose `zpctl` is older than 0.12.0 gets no script and no failure, and picks it up on the first run after the update. `zpinit::completion: false` turns it off.
+
 ## v0.8.0
 
 ### Features

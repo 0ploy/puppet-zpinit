@@ -49,6 +49,7 @@ zpinit::version: '0.5.1'           # a concrete version (leading 'v' accepted), 
 # zpinit::checksums_sha256: '<sha256 of that release's checksums.txt>' # recommended; see "Pinning the checksum"
 # zpinit::manage_package: true                                        # default; false keeps Puppet off the binaries
 # zpinit::upgrade: true                                               # default; false leaves the running PID 1 alone
+# zpinit::completion: true                                            # default; false leaves bash completion alone
 # zpinit::bin_dir: '/usr/local/bin'                                   # default
 # zpinit::download_base_url: 'https://github.com/0ploy/zpinit/releases/download'  # internal mirror override
 ```
@@ -135,6 +136,29 @@ service is restarted, every service keeps its PID. A node therefore follows
   starts that one, and Puppet upgrades it again on its first run.
 - **Opt out** with `zpinit::upgrade: false`: the binary on disk is still kept
   at `zpinit::version`, PID 1 is left alone until the container restarts.
+
+## Tab completion for zpctl
+
+With `include zpinit`, interactive bash shells on the node get Tab completion
+for `zpctl`: commands, their options, and the names of the running services
+(`zpctl stop wor<Tab>`), which `zpctl` asks from the running zpinit when Tab is
+pressed.
+
+- **What Puppet manages.** The script that `zpctl completion bash` prints is
+  kept in `/etc/zpctl-completion.bash`, and one line in `/etc/bash.bashrc`
+  (`/etc/bashrc` on the RedHat family) loads it. On Alpine the script goes to
+  `/etc/bash/zpctl-completion.sh`, which bash there sources by itself. A
+  `docker exec -it ... bash` is not a login shell, which is why it is not a
+  file in `/etc/profile.d`.
+- **Needs `zpctl` >= 0.12.0** on the node, baked into the image or installed
+  through `zpinit::version`. With an older `zpctl` nothing is written and the
+  run does not fail; the node gets the script on the first run after `zpctl`
+  was updated, in the same run when Puppet does the update.
+- **The script follows `zpctl`.** It is written again whenever the installed
+  `zpctl` prints a different one.
+- **No bash-completion package needed**, bash 4 or newer is enough.
+- **Opt out** with `zpinit::completion: false`. That stops managing it; a
+  script and bashrc line from an earlier run stay where they are.
 
 ## Managing service definitions
 
