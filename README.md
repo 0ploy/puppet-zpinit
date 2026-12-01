@@ -174,15 +174,15 @@ Parameter mapping:
 | `user` | `user` | |
 | `directory` | `cwd` | |
 | `environment` / `program_environment` / `env_var` | `[env]` | values stringified |
-| `redirect_stderr` | `[log].stderr` | sends stderr to the stdout destination |
-| `stdout_logfile` / `stderr_logfile` | `[log].stdout` / `[log].stderr` | `AUTO`/`NONE`/`syslog` → `inherit` |
+| `redirect_stderr` | `[log].stderr = "stdout"` | stderr follows stdout (zpinit >= 0.10.0; older daemons get the stdout path repeated) |
+| `stdout_logfile` / `stderr_logfile` | `[log].stdout` / `[log].stderr` | `AUTO`/`NONE`/`syslog` → `inherit`; a relative name is resolved against `zpinit::supervisord_log_path` |
+| `stdout_logfile_maxbytes` / `stderr_logfile_maxbytes` | `[log].max_size` | zpinit >= 0.10.0; one limit per service, stdout's wins; `50MB` becomes `50MiB` (supervisord sizes are 1024-based) |
+| `stdout_logfile_backups` / `stderr_logfile_backups` | `[log].backups` | zpinit >= 0.10.0; stdout's wins |
 
 **Accepted but ignored** (no zpinit equivalent, kept so existing data needn't
 be stripped): `numprocs_start`, `process_name`, `startsecs`, `startretries`,
 `exitcodes`, `stopasgroup`, `killasgroup`, `umask`, `serverurl`, `cfgreload`,
-and the `stdout_*`/`stderr_*` log rotation/capture/events knobs (zpinit logs
-inherit the container's stdout/stderr by default and are not rotated by
-zpinit).
+and the `stdout_*`/`stderr_*` capture/events knobs.
 
 **zpinit-native extras** (beyond supervisord): `restart`, `backoff_initial` /
 `backoff_max` / `backoff_reset_after`, `replicas` (`Integer` or `'auto'`) /
@@ -210,6 +210,55 @@ service { 'nginx':
   require  => File['/etc/zpinit/services/20_nginx.toml'],
 }
 ```
+
+## Log files and rotation
+
+Needs zpinit >= 0.10.0. By default zpinit services write to the container's
+stdout/stderr. The `zpinit` class can give every service a log file, rotate
+it, and keep a previous supervisor's log paths working:
+
+```yaml
+# hiera
+zpinit::log:
+  dir: /var/log/zpinit      # <dir>/<name>.log and <dir>/<name>.err.log per service
+  max_size: 50MiB           # rotation defaults (these are zpinit's own defaults)
+  backups: 10
+  max_age: 24h              # optional: also rotate by time
+  compress: true            # optional: gzip rotated copies
+  # stderr: stdout          # optional: merge stderr into stdout by default
+
+# Symlinks from the old supervisord paths to the files above (%s = service name).
+zpinit::log_link_stdout: '/var/log/supervisor/program_%s.log'
+zpinit::log_link_stderr: '/var/log/supervisor/program_%s.error'
+
+# Take per-program log settings from existing supervisord data.
+zpinit::supervisord_programs_key: 'supervisord::programs'
+```
+
+- **`zpinit::log`** is written as the `[log]` table of `/etc/zpinit/zpinit.toml`.
+  Setting it (or `zpinit::globals`, for any other top-level key) makes Puppet
+  own that whole file.
+- **A service's own log settings win.** `stdout_logfile` / `stderr_logfile` /
+  `redirect_stderr` or a native `log` hash on a `zpinit::service` replace the
+  default file for that stream, and no symlink is created for it.
+- **`supervisord_programs_key`** is for setups where a dispatch layer turns
+  `supervisord::program` into `zpinit::service` without passing the log
+  parameters on. A `zpinit::service` declared with no log parameter at all then
+  reads `stdout_logfile`, `stderr_logfile`, `redirect_stderr` and the
+  `*_logfile_maxbytes` / `*_logfile_backups` values from the hiera entry of the
+  same name. It only sees programs defined in that hiera hash, not ones
+  declared in Puppet code with explicit parameters.
+- **The symlinks point at the files zpinit writes.** The reverse does not
+  work: zpinit refuses to write through a symlink. A regular file already at
+  the link path (an old log on a migrated node) is replaced by the link.
+- **Version guard.** The `zpinit_version` fact reports the zpinit running as
+  PID 1. Below 0.10.0 the class holds all of the above back and warns, because
+  an older daemon rejects the keys. A node that gets its 0.10.0 binary from
+  `zpinit::version` picks the settings up on the first run after its container
+  was restarted.
+- **Rollout restarts services.** Changing a service's log destination or limits
+  changes its config, so the `zpctl update` of that run restarts every service
+  that gets a new log file. Plan the first rollout accordingly.
 
 ## Behavior mapping
 
@@ -264,8 +313,9 @@ non-default socket, set `ZPINIT_SOCKET` in the agent's environment.
   `services/` dir) or remove the stale file out of band. **`purge` deletes any
   TOML not declared in Puppet — do not enable it on images that bake in
   service files (ssh, cron, …) unless those are declared too.**
-- **Globals (`zpinit.toml`) are out of scope.** This module manages
-  `services/*.toml`. Manage `zpinit.toml` with a `file` resource if you need to.
+- **`zpinit.toml` is all or nothing.** It is only managed when `zpinit::log`
+  or `zpinit::globals` is set, and then Puppet owns the whole file: keys an
+  image baked into it must be repeated in `zpinit::globals`.
 
 ## Development
 

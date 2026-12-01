@@ -14,7 +14,7 @@
 # to `zpinit::services`. Parameters with no zpinit equivalent
 # (`ensure_process`, `startsecs`, `startretries`, `exitcodes`, `numprocs_start`, `process_name`,
 # `stopasgroup`, `killasgroup`, `umask`, `serverurl`, the log
-# rotation/capture/events knobs) are accepted-and-ignored so existing data
+# capture/events knobs) are accepted-and-ignored so existing data
 # does not have to be stripped first; they are listed at the bottom.
 #
 # zpinit-native parameters (`restart`, the `backoff_*` family, `replicas`/
@@ -75,7 +75,15 @@
 # @param stderr_logfile
 #   Log destinations -> `[log]`. supervisord's `AUTO`/`NONE`/`syslog` sentinels
 #   map to zpinit's `inherit` (container stdout/stderr); any other value is
-#   treated as a path. `{index}` in a path expands per replica.
+#   a path, a relative one resolved against `zpinit::supervisord_log_path`.
+#   `{index}` in a path expands per replica. Unset, the stream uses the
+#   default from `zpinit::log` (a file under its `dir`, else `inherit`).
+# @param stdout_logfile_maxbytes
+# @param stderr_logfile_maxbytes
+# @param stdout_logfile_backups
+# @param stderr_logfile_backups
+#   Rotation limits -> `[log].max_size` / `[log].backups` (zpinit >= 0.10.0).
+#   zpinit keeps one limit per service; stdout's value wins.
 # @param ready
 #   zpinit `[ready]` probe, e.g.
 #   `{ 'command' => ['redis-cli','ping'], 'interval' => '500ms', 'timeout' => '30s' }`.
@@ -214,24 +222,108 @@ define zpinit::service (
     default => $env_in.reduce({}) |$memo, $kv| { $memo + { $kv[0] => String($kv[1]) } },
   }
 
-  # Log destinations. supervisord AUTO/NONE/syslog -> zpinit 'inherit'.
-  $stdout_dest = $stdout_logfile ? {
-    undef             => undef,
-    /^(AUTO|NONE|syslog)$/ => 'inherit',
-    default           => $stdout_logfile,
+  # --- Log destinations and rotation ---
+  # A service declared with no log parameter at all can take them from a
+  # supervisord::programs-style hiera hash (zpinit::supervisord_programs_key),
+  # for setups where the layer that turns supervisord::program into
+  # zpinit::service does not pass them on. Anything set on the resource wins
+  # as a whole: the two sources are never mixed.
+  $log_params = {
+    'stdout_logfile'          => $stdout_logfile,
+    'stderr_logfile'          => $stderr_logfile,
+    'redirect_stderr'         => $redirect_stderr,
+    'stdout_logfile_maxbytes' => $stdout_logfile_maxbytes,
+    'stdout_logfile_backups'  => $stdout_logfile_backups,
+    'stderr_logfile_maxbytes' => $stderr_logfile_maxbytes,
+    'stderr_logfile_backups'  => $stderr_logfile_backups,
+  }.filter |$k, $v| { $v =~ NotUndef }
+  $log_src = (empty($log_params) and $log =~ Undef and $zpinit::log_capable and $zpinit::supervisord_programs_key =~ NotUndef) ? {
+    true    => pick(lookup($zpinit::supervisord_programs_key, Hash, 'hash', {})[$title], {}),
+    default => $log_params,
   }
-  $stderr_dest = $redirect_stderr ? {
-    true    => $stdout_dest,
-    default => $stderr_logfile ? {
+
+  # supervisord AUTO/NONE/syslog -> zpinit 'inherit'; a relative name is
+  # resolved against supervisord's log directory, as supervisord did.
+  $dests = ['stdout_logfile', 'stderr_logfile'].map |$key| {
+    $log_src[$key] ? {
       undef                  => undef,
       /^(AUTO|NONE|syslog)$/ => 'inherit',
-      default                => $stderr_logfile,
-    },
+      /^\//                  => $log_src[$key],
+      default                => "${zpinit::supervisord_log_path}/${log_src[$key]}",
+    }
   }
-  # Native $log hash overrides the derived stdout/stderr destinations.
+  $stdout_dest = $dests[0]
+  $merge_stderr = $log_src['redirect_stderr'] ? {
+    undef   => false,
+    default => str2bool(String($log_src['redirect_stderr'])),
+  }
+  # zpinit >= 0.10.0 has a keyword for "stderr follows stdout", which also
+  # works when stdout is a default file or the container's stdout. Older
+  # daemons only know paths, so there the stdout path is repeated.
+  $stderr_dest = $merge_stderr ? {
+    true    => $zpinit::log_capable ? {
+      true    => 'stdout',
+      default => $stdout_dest,
+    },
+    default => $dests[1],
+  }
+
+  # Rotation limits (zpinit >= 0.10.0). zpinit has one limit per service, so
+  # stdout's value wins over stderr's. supervisord's KB/MB/GB are 1024-based;
+  # zpinit spells those KiB/MiB/GiB.
+  $maxbytes = pick_default($log_src['stdout_logfile_maxbytes'], $log_src['stderr_logfile_maxbytes'])
+  $backups  = pick_default($log_src['stdout_logfile_backups'], $log_src['stderr_logfile_backups'])
+  $rotation = $zpinit::log_capable ? {
+    true    => {
+      'max_size' => "${maxbytes}" ? {
+        ''      => undef,
+        default => regsubst("${maxbytes}", '^(\d+)\s*([KMG])B$', '\1\2iB', 'I'),
+      },
+      'backups'  => "${backups}" ? {
+        ''      => undef,
+        default => Integer($backups),
+      },
+    },
+    default => {},
+  }
+
+  # Native $log hash overrides everything derived above.
   $log_table = $log ? {
-    undef   => { 'stdout' => $stdout_dest, 'stderr' => $stderr_dest }.filter |$k, $v| { $v =~ NotUndef },
+    undef   => ({ 'stdout' => $stdout_dest, 'stderr' => $stderr_dest } + $rotation).filter |$k, $v| { $v =~ NotUndef },
     default => $log,
+  }
+
+  # Symlinks from a previous supervisor's log paths to this service's default
+  # log files, for the streams that use the default. The link points AT the
+  # file zpinit writes; zpinit refuses to write through a symlink.
+  $log_dir = $zpinit::effective_log['dir']
+  if $log_dir and $log =~ Undef {
+    $links = {
+      $zpinit::log_link_stdout => $stdout_dest ? {
+        undef   => "${log_dir}/${service_name}.log",
+        default => undef,
+      },
+      $zpinit::log_link_stderr => ($stderr_dest =~ Undef and $zpinit::effective_log['stderr'] != 'stdout') ? {
+        true    => "${log_dir}/${service_name}.err.log",
+        default => undef,
+      },
+    }
+    $links.each |$pattern, $target| {
+      if $pattern and $target {
+        $link = sprintf($pattern, $service_name)
+        $link_dir = dirname($link)
+        if $ensure == 'present' and !defined(File[$link_dir]) {
+          file { $link_dir: ensure => directory }
+        }
+        file { $link:
+          ensure => $ensure ? {
+            'absent' => 'absent',
+            default  => 'link',
+          },
+          target => $target,
+        }
+      }
+    }
   }
 
   $scalar_config = {

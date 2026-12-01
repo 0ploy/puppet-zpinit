@@ -61,8 +61,46 @@
 # @param download_base_url
 #   Release-download base URL (no tag) for `version` installs. Override for an
 #   internal mirror.
+# @param config_file
+#   Path of zpinit's globals file. Only managed when `log` or `globals` is
+#   non-empty; Puppet then owns the WHOLE file.
+# @param globals
+#   Extra top-level keys/tables for `zpinit.toml` (e.g. `boot_timeout`,
+#   `env`), rendered verbatim. See zpinit's docs/configuration.md.
+# @param log
+#   The `[log]` table of `zpinit.toml`: `dir` (every service without its own
+#   log destination writes `<dir>/<name>.log` and `<dir>/<name>.err.log`
+#   instead of the container's stdout/stderr), `stderr` (`'stdout'` merges
+#   stderr into stdout by default), and the rotation defaults `max_size`,
+#   `max_age`, `backups`, `compress`. Needs zpinit >= 0.10.0 running as PID 1;
+#   on anything older it is held back (with a warning) because that daemon
+#   rejects the keys.
+# @param log_link_stdout
+# @param log_link_stderr
+#   sprintf patterns (`%s` = service name) for symlinks that point at a
+#   service's default log files under `log['dir']`, so tooling that reads a
+#   previous supervisor's paths keeps working, e.g.
+#   `'/var/log/supervisor/program_%s.log'`. Only created for services that
+#   use the default destination.
+# @param supervisord_programs_key
+#   Hiera key of a `supervisord::programs`-style hash. When set, a
+#   `zpinit::service` that was declared without any log parameter takes
+#   `stdout_logfile`, `stderr_logfile`, `redirect_stderr` and the
+#   `*_logfile_maxbytes`/`*_logfile_backups` values from that hash's entry of
+#   the same name. For fleets where a dispatch layer turns
+#   `supervisord::program` into `zpinit::service` without passing those on.
+# @param supervisord_log_path
+#   Directory a relative `stdout_logfile`/`stderr_logfile` is resolved
+#   against, as supervisord did.
 class zpinit (
   Stdlib::Absolutepath           $services_dir      = '/etc/zpinit/services',
+  Stdlib::Absolutepath           $config_file       = '/etc/zpinit/zpinit.toml',
+  Hash[String[1], Data]          $globals           = {},
+  Hash[String[1], Data]          $log               = {},
+  Optional[String[1]]            $log_link_stdout   = undef,
+  Optional[String[1]]            $log_link_stderr   = undef,
+  Optional[String[1]]            $supervisord_programs_key = undef,
+  Stdlib::Absolutepath           $supervisord_log_path     = '/var/log/supervisor',
   Stdlib::Filemode               $config_file_mode  = '0644',
   Boolean                        $purge             = false,
   Hash[String[1], Hash]          $services          = {},
@@ -76,6 +114,35 @@ class zpinit (
       version           => $version,
       bin_dir           => $bin_dir,
       download_base_url => $download_base_url,
+    }
+  }
+
+  # Log files, `stderr = "stdout"` and rotation arrived in zpinit 0.10.0. An
+  # older daemon rejects those keys ("unknown keys"): in zpinit.toml that fails
+  # every reload and the next container start, so they are only written once
+  # the RUNNING zpinit is new enough. A node that gets its binary from this
+  # run picks them up on the first run after its container restarted.
+  $log_capable = $facts['zpinit_version'] =~ String and versioncmp($facts['zpinit_version'], '0.10.0') >= 0
+  if !$log_capable and (!empty($log) or $supervisord_programs_key) {
+    warning("zpinit: log settings need zpinit >= 0.10.0 running as PID 1 (found: ${pick($facts['zpinit_version'], 'none')}); holding them back")
+  }
+  $effective_log = $log_capable ? {
+    true    => $log,
+    default => {},
+  }
+
+  $globals_config = $globals + { 'log' => $effective_log }.filter |$k, $v| { $v != {} }
+  if !empty($globals_config) {
+    include zpinit::reload
+    file { $config_file:
+      ensure  => file,
+      owner   => 'root',
+      group   => 'root',
+      mode    => $config_file_mode,
+      content => "# Managed by Puppet -- class zpinit\n# Local changes will be overwritten on the next puppet run.\n\n${zpinit::to_toml($globals_config)}",
+      # Changed log defaults change every service's effective config, so this
+      # reload restarts the services they apply to.
+      notify  => Class['zpinit::reload'],
     }
   }
 
