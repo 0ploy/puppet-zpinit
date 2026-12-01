@@ -71,6 +71,13 @@
 #   binary, which catches a broken download and not a tampered release or
 #   mirror. One value covers both binaries and both architectures. It has to
 #   be changed together with `version` and cannot be combined with `'latest'`.
+# @param completion
+#   When true (the default), interactive bash shells get Tab completion for
+#   `zpctl`: commands, options and the names of the running services. The
+#   script that `zpctl completion bash` prints is kept in
+#   `/etc/zpctl-completion.bash` and loaded by a line in the system-wide
+#   bashrc. Needs `zpctl` >= 0.12.0; with an older one nothing is written and
+#   nothing fails. See `zpinit::completion`.
 # @param bin_dir
 #   Directory the binaries are installed into when `version` is set.
 # @param download_base_url
@@ -123,6 +130,7 @@ class zpinit (
   Optional[String[1]]            $version           = undef,
   Boolean                        $upgrade           = true,
   Optional[Pattern[/\A[0-9a-f]{64}\z/]] $checksums_sha256 = undef,
+  Boolean                        $completion        = true,
   Stdlib::Absolutepath           $bin_dir           = '/usr/local/bin',
   String[1]                      $download_base_url = 'https://github.com/0ploy/zpinit/releases/download',
 ) {
@@ -144,6 +152,18 @@ class zpinit (
       download_base_url => $download_base_url,
       upgrade           => $upgrade_in_place,
       checksums_sha256  => $checksums_sha256,
+    }
+  }
+
+  if $completion {
+    class { 'zpinit::completion':
+      bin_dir => $bin_dir,
+    }
+    # The script comes from zpctl itself, so a zpctl installed in this run has
+    # to be in place first. Only the zpctl install, not the whole install
+    # class: a refused in-place upgrade must not hold the completion back.
+    if $manage_package and $version {
+      Exec['zpinit-install-zpctl'] -> Class['zpinit::completion']
     }
   }
 
