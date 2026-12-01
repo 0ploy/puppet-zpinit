@@ -1,3 +1,14 @@
+## v0.8.0
+
+### Features
+
+- **The running zpinit is upgraded in place (zpinit >= 0.11.0).** With `zpinit::version` set, a run that finds the installed `zpinit` binary different from the one running as PID 1 now switches PID 1 to it with `zpctl upgrade`: zpinit stays PID 1 and no service is restarted, so a node follows `zpinit::version` without a container restart. Before, the new binary only took effect on the next container start. Both the running and the target version have to be 0.11.0 or newer; otherwise the old behavior applies, so a node on 0.10.x still needs one restart to get there. The upgrade runs after the run's config changes are applied (zpinit refuses it while a service file on disk is not the running config) and waits up to a minute for services that are still starting. A refused upgrade fails the run with zpinit's reason, changes nothing and is retried on the next run. `zpinit::upgrade: false` turns it off and keeps PID 1 as it is until the container restarts.
+- **`zpinit::checksums_sha256` pins the release a download is accepted from.** Downloads were, and still are, checked against the release's `checksums.txt`, but that file is fetched from the same place as the binary: it catches a broken download, not a tampered release or mirror. The new parameter takes the SHA-256 of that `checksums.txt` (one value for both binaries and both architectures), set by you next to `zpinit::version`. A download whose `checksums.txt` has another hash is rejected before the binary is fetched, and the run fails with nothing installed. It has to be changed together with the version and cannot be combined with `'latest'`. Unset, nothing changes.
+
+### Bug Fixes
+
+- **The `zpinit_version` fact survives a rolled-back upgrade.** When a new binary cannot take over, zpinit hands PID 1 back to the previous one, which then runs under a process name that is a number instead of `zpinit`. The fact only looked at that name, came back empty, and the class would have treated the node as having no zpinit at all and taken its log settings out of the config. PID 1 is now also recognized by the file it runs.
+
 ## v0.7.0
 
 ### Features

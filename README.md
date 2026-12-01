@@ -46,7 +46,9 @@ specific version (and update them when it drifts), set `zpinit::version`:
 ```yaml
 # hiera
 zpinit::version: '0.5.1'           # a concrete version (leading 'v' accepted), or 'latest'
+# zpinit::checksums_sha256: '<sha256 of that release's checksums.txt>' # recommended; see "Pinning the checksum"
 # zpinit::manage_package: true                                        # default; false keeps Puppet off the binaries
+# zpinit::upgrade: true                                               # default; false leaves the running PID 1 alone
 # zpinit::bin_dir: '/usr/local/bin'                                   # default
 # zpinit::download_base_url: 'https://github.com/0ploy/zpinit/releases/download'  # internal mirror override
 ```
@@ -64,9 +66,75 @@ token, and not the rate-limited JSON API) - and the node auto-upgrades when a
 new release lands. Use a pinned version for reproducible builds; use `latest`
 for always-current dev/edge nodes.
 
-Updating the on-disk `zpinit` binary takes effect on the **next container
-start** - PID 1 is not hot-swapped. `zpctl` is a client, so its update is
-effective immediately.
+`zpctl` is a client, so its update is effective immediately. A new `zpinit`
+binary on disk is not yet what runs as PID 1; "Upgrading the running zpinit in
+place" covers that.
+
+### Pinning the checksum
+
+The download is always checked against the release's `checksums.txt`. That
+file comes from the same place as the binary, so the check catches a broken or
+truncated download, not a release or mirror that someone tampered with: whoever
+can replace the binary there can replace `checksums.txt` too.
+
+`zpinit::checksums_sha256` closes that gap with a value that comes from you:
+
+```yaml
+zpinit::version: '0.11.0'
+zpinit::checksums_sha256: '<64 hex characters>'
+```
+
+It is the SHA-256 of that release's `checksums.txt`, so one value covers both
+binaries and both architectures:
+
+```sh
+curl -fsSL https://github.com/0ploy/zpinit/releases/download/v0.11.0/checksums.txt | sha256sum
+```
+
+Take it once, from a machine and at a time you trust (ideally compare it with
+the `checksums.txt` of the release workflow run), and commit it next to the
+version. A download whose `checksums.txt` has another hash is rejected before
+the binary is fetched, the run fails and nothing is installed.
+
+- **Change it together with `zpinit::version`.** A new version with the old
+  value fails the run until both match.
+- **Not with `'latest'`.** A pinned value belongs to one release; the
+  combination is a compile error.
+- **It guards downloads only.** A binary that already reports the target
+  version (baked into the image, or installed by an earlier run) is not
+  downloaded and so not checked again.
+
+### Upgrading the running zpinit in place
+
+When the installed `zpinit` binary differs from the one running as PID 1, the
+same run switches PID 1 to it with `zpctl upgrade`: zpinit stays PID 1, no
+service is restarted, every service keeps its PID. A node therefore follows
+`zpinit::version` without a container restart.
+
+- **Needs zpinit >= 0.11.0 on both sides**, the running one (the
+  `zpinit_version` fact) and the target version. Below that the module does
+  what it did before: the binary on disk is replaced and takes effect on the
+  next container start. A node still on 0.10.x is restarted once to get onto
+  0.11.0; every later version arrives in place.
+- **It runs last.** zpinit refuses an upgrade while a service file on disk is
+  not the running config, so the upgrade is ordered after the run's `zpctl
+  update` and after the `Service` of every `zpinit::service`. While services
+  that this run changed are still starting it waits and retries for up to a
+  minute.
+- **A refused upgrade fails the run and is retried on the next one.** The
+  failure carries zpinit's reason. Nothing was changed in that case and every
+  service is as it was; see "`zpctl upgrade` was refused" in zpinit's
+  `docs/troubleshooting.md`. The usual cause is a service file that was edited
+  outside Puppet and not applied (`zpctl reread` shows it).
+- **If the new binary cannot take over**, zpinit hands PID 1 back to the
+  previous one and the run fails with `upgrade failed and was rolled back`.
+  Pin `zpinit::version` back to the running version, otherwise every run
+  tries again.
+- **The image still needs the new version.** An upgrade changes the running
+  container only; a container started from an image with an older zpinit
+  starts that one, and Puppet upgrades it again on its first run.
+- **Opt out** with `zpinit::upgrade: false`: the binary on disk is still kept
+  at `zpinit::version`, PID 1 is left alone until the container restarts.
 
 ## Managing service definitions
 
