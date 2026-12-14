@@ -41,6 +41,16 @@
 # @param services
 #   Hash of `zpinit::service` definitions, keyed by service name. Typically
 #   supplied from hiera (`zpinit::services:`).
+# @param on_boot_failure
+#   Default for every `zpinit::service` that does not set its own
+#   `on_boot_failure`: what a service failing its start at container boot does
+#   to the container. `continue` (the default here) logs the failure and
+#   boots the remaining services, so the container stays up and the agent
+#   inside it can repair what was missing. `fail` is zpinit's own default:
+#   the remaining services are stopped and zpinit exits, which under a
+#   restart policy is a container that restarts in a loop. Needs zpinit >=
+#   0.6.0. Service files not written by this module (baked into the image)
+#   are not affected.
 # @param manage_package
 #   Master switch for managing the `zpinit`/`zpctl` binaries. When true (the
 #   default) and `version` is set, the `zpinit::install` class is declared to
@@ -126,6 +136,7 @@ class zpinit (
   Stdlib::Filemode               $config_file_mode  = '0644',
   Boolean                        $purge             = false,
   Hash[String[1], Hash]          $services          = {},
+  Enum['fail', 'continue']       $on_boot_failure   = 'continue',
   Boolean                        $manage_package    = true,
   Optional[String[1]]            $version           = undef,
   Boolean                        $upgrade           = true,

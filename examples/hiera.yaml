@@ -6,6 +6,11 @@
 # usually just renaming the top-level key `supervisord::programs` to
 # `zpinit::services`; the inner parameter names are shared.
 ---
+# What a service failing its start at container boot does to the container.
+# 'continue' (the module's default) keeps the container up; 'fail' is zpinit's
+# own behavior. A service can set its own `on_boot_failure`.
+# zpinit::on_boot_failure: 'continue'
+
 zpinit::services:
   nginx:
     command: '/usr/sbin/nginx -g "daemon off;"'   # string -> shell-split argv

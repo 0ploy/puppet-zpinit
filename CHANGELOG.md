@@ -1,3 +1,11 @@
+## v0.10.0
+
+### Features
+
+- **A service that cannot start at container boot no longer ends the container.** zpinit's own default for `on_boot_failure` is `fail`: a service that cannot be started while the container boots (missing working directory or binary, a `[ready]` probe that never passes) makes zpinit stop everything and exit, and under a restart policy the container then restarts in a loop that the Puppet agent inside it never gets to repair. `zpinit::service` did not write the key, so every service it managed had that behavior. It now writes `on_boot_failure = "continue"` by default: the failure is logged, the service ends up `FATAL`, and the remaining services start once it has given up (about 15 seconds with zpinit's default backoff). The new `zpinit::on_boot_failure` sets the default for all services and the new `on_boot_failure` parameter of `zpinit::service` sets it for one; `fail` restores zpinit's behavior. A key in `extra_config` still wins. Service files the module does not write, such as the ones baked into an image, are not affected.
+- **Rolling this out restarts each managed service once.** zpinit restarts a service whose configuration changed, and going from its default `fail` to `continue` is such a change, so the first run with this version restarts all services the module manages on that node. Services that already set `on_boot_failure: continue` through `extra_config` render the same file as before and are not touched. Where that restart has to wait for a maintenance window, set `zpinit::on_boot_failure: 'fail'` for those nodes before updating: the key is then written with zpinit's own default, which changes nothing for the running services and restarts none. Switching it to `continue` later is the restart, at a time you pick.
+- **The module now needs zpinit >= 0.6.0** (was 0.5.0), the release that introduced `on_boot_failure`. An older zpinit rejects the key.
+
 ## v0.9.0
 
 ### Features

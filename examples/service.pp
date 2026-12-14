@@ -42,6 +42,17 @@ zpinit::service { 'worker':
   },
 }
 
+# A service the container is useless without. By default the module writes
+# on_boot_failure = "continue", so a service that cannot start at container
+# boot does not end the container; 'fail' opts this one back into zpinit's own
+# behavior (stop everything, exit).
+zpinit::service { 'database':
+  command         => ['/usr/sbin/mysqld'],
+  user            => 'mysql',
+  restart         => 'always',
+  on_boot_failure => 'fail',
+}
+
 # Take a service out of rotation: removes the TOML (and, with manage_service,
 # stops the process first).
 zpinit::service { 'legacy':

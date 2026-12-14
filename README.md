@@ -31,9 +31,11 @@ The module ships two layers:
 
 ## Requirements
 
-- **zpinit >= 0.5.0.** The provider relies on `zpctl status --json`,
+- **zpinit >= 0.6.0.** The provider relies on `zpctl status --json`,
   `zpctl resolve`, scoped `zpctl update NAME`, `zpctl start --wait`, and the
-  stable exit-code taxonomy, all introduced in 0.5.0.
+  stable exit-code taxonomy, all introduced in 0.5.0. `zpinit::service`
+  writes `on_boot_failure` into every service file, a key that arrived in
+  0.6.0 and that an older zpinit rejects.
 - `zpctl` on the agent's `PATH`.
 - The agent runs as zpinit's UID (root in a normal container): the control
   socket is gated by `SO_PEERCRED`.
@@ -227,6 +229,49 @@ set `merge: deep` for the key in your own hiera (your data outranks the
 module's). No change to the Puppet server's `hiera.yaml` is required for any of
 this — module data is consulted as the lowest-priority layer automatically.
 
+### A service that cannot start at container boot
+
+zpinit's own default is strict: when a service cannot be started while the
+container boots (its working directory or binary is missing, or its `[ready]`
+probe never passes), zpinit stops the services it already started and exits.
+Under a restart policy that is a container restarting in a loop, and nothing
+inside it, the Puppet agent included, gets the chance to repair what was
+missing.
+
+This module therefore writes `on_boot_failure = "continue"` into every service
+file it manages: the failure is logged, the service ends up `FATAL`, and the
+rest of the container comes up. That is also what supervisord did.
+
+```yaml
+# hiera
+zpinit::on_boot_failure: 'continue'   # default; 'fail' restores zpinit's own behavior
+zpinit::services:
+  database:
+    command: ['/usr/sbin/mysqld']
+    on_boot_failure: 'fail'           # this one must be up, or the container should not be
+```
+
+- The per-service parameter wins over `zpinit::on_boot_failure`, and an
+  `on_boot_failure` key in `extra_config` wins over both.
+- Only the container's boot looks at it. A service that crashes later, or one
+  that a reload adds, never ends the container either way.
+- zpinit starts services one after the other, so the services after the
+  failed one in filename order start once it has given up: after five failed
+  starts, about 15 seconds with zpinit's default backoff.
+- The failed service stays `FATAL` until something starts it again
+  (`zpctl start NAME`, or a watchdog that does).
+- Service files this module does not write, such as the ones baked into an
+  image, keep whatever they say.
+- **Changing it restarts the service once.** zpinit restarts a service whose
+  configuration changed, and `fail` to `continue` (or back) is such a change.
+  That includes the first run with a module version that writes the key:
+  every managed service goes from zpinit's default `fail` to `continue`.
+  Services that already carried `on_boot_failure: continue` in `extra_config`
+  are not touched. To put that restart off, set `zpinit::on_boot_failure:
+  'fail'` first: writing zpinit's own default changes nothing for a running
+  service, and switching to `continue` later is the restart, at a time you
+  pick.
+
 ### Migrating from `supervisord::program`
 
 `zpinit::service` accepts `supervisord::program`'s parameter names and maps
@@ -279,8 +324,11 @@ and the `stdout_*`/`stderr_*` capture/events knobs.
 **zpinit-native extras** (beyond supervisord): `restart`, `backoff_initial` /
 `backoff_max` / `backoff_reset_after`, `replicas` (`Integer` or `'auto'`) /
 `replicas_min` / `replicas_max`, `reload_signal` / `reload_command` /
-`reload_on_change`, `reloadable`, `group`, `cwd`, `ready`, `log`, and an
-`extra_config` hash merged verbatim into the TOML for anything unmodelled.
+`reload_on_change`, `reloadable`, `group`, `cwd`, `ready`, `log`,
+`on_boot_failure` (see
+[A service that cannot start at container boot](#a-service-that-cannot-start-at-container-boot)),
+and an `extra_config` hash merged verbatim into the TOML for anything
+unmodelled.
 
 ## Using the bare provider
 

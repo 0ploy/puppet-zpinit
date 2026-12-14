@@ -19,9 +19,10 @@
 #
 # zpinit-native parameters (`restart`, the `backoff_*` family, `replicas`/
 # `replicas_min`/`replicas_max`, `reload_signal`/`reload_command`/
-# `reload_on_change`, `reloadable`, `group`, `cwd`, `ready`, `log`) are also
-# exposed for definitions written natively. The `extra_config` escape hatch
-# merges arbitrary keys/tables into the TOML for anything not modelled here.
+# `reload_on_change`, `reloadable`, `group`, `cwd`, `ready`, `log`,
+# `on_boot_failure`) are also exposed for definitions written natively. The
+# `extra_config` escape hatch merges arbitrary keys/tables into the TOML for
+# anything not modelled here.
 #
 # @param command
 #   The argv to run. Native zpinit form is an Array[String] (no shell). A
@@ -87,9 +88,17 @@
 # @param ready
 #   zpinit `[ready]` probe, e.g.
 #   `{ 'command' => ['redis-cli','ping'], 'interval' => '500ms', 'timeout' => '30s' }`.
+# @param on_boot_failure
+#   What this service failing its start at container boot does to the
+#   container: `continue` logs the failure and boots the remaining services,
+#   `fail` stops them and ends zpinit, which ends the container. Unset (the
+#   default) it takes `zpinit::on_boot_failure`, which is `continue`. Only
+#   the container's boot consults it; a service that fails later, or one
+#   started by a reload, never ends the container.
 # @param extra_config
 #   Arbitrary extra TOML keys/tables merged last (escape hatch for keys not
-#   modelled by a named parameter).
+#   modelled by a named parameter). A key set here wins over the value a
+#   named parameter rendered.
 define zpinit::service (
   Variant[String[1], Array[String[1], 1]]              $command,
   Enum['present', 'absent']                            $ensure          = 'present',
@@ -133,6 +142,7 @@ define zpinit::service (
   Optional[Array[Enum['cpu', 'memory'], 1]]            $reload_on_change = undef,
   Optional[Hash[String[1], NotUndef]]                  $ready           = undef,
   Optional[Hash[String[1], NotUndef]]                  $log             = undef,
+  Optional[Enum['fail', 'continue']]                   $on_boot_failure = undef,
 
   Hash[String[1], Data]                                $extra_config    = {},
 
@@ -345,6 +355,9 @@ define zpinit::service (
     'reload_signal'       => $reload_signal,
     'reload_command'      => $reload_command,
     'reload_on_change'    => $reload_on_change,
+    # Always written: zpinit's own default is 'fail', and a Puppet-managed
+    # container that ends at boot cannot be repaired by the agent inside it.
+    'on_boot_failure'     => pick($on_boot_failure, $zpinit::on_boot_failure),
   # Drop undef AND empty-string: pick_default() (used for replicas/cwd above)
   # returns '' rather than undef when all of its args are unset, and an empty
   # `replicas = ""` / `cwd = ""` is rejected by zpinit's TOML loader.
